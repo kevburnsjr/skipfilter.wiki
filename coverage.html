@@ -1,0 +1,293 @@
+
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+		<title>skipfilter: Go Coverage Report</title>
+		<style>
+			body {
+				background: black;
+				color: rgb(80, 80, 80);
+			}
+			body, pre, #legend span {
+				font-family: Menlo, monospace;
+				font-weight: bold;
+			}
+			#topbar {
+				background: black;
+				position: fixed;
+				top: 0; left: 0; right: 0;
+				height: 42px;
+				border-bottom: 1px solid rgb(80, 80, 80);
+			}
+			#content {
+				margin-top: 50px;
+			}
+			#nav, #legend {
+				float: left;
+				margin-left: 10px;
+			}
+			#legend {
+				margin-top: 12px;
+			}
+			#nav {
+				margin-top: 10px;
+			}
+			#legend span {
+				margin: 0 5px;
+			}
+			.cov0 { color: rgb(192, 0, 0) }
+.cov1 { color: rgb(128, 128, 128) }
+.cov2 { color: rgb(116, 140, 131) }
+.cov3 { color: rgb(104, 152, 134) }
+.cov4 { color: rgb(92, 164, 137) }
+.cov5 { color: rgb(80, 176, 140) }
+.cov6 { color: rgb(68, 188, 143) }
+.cov7 { color: rgb(56, 200, 146) }
+.cov8 { color: rgb(44, 212, 149) }
+.cov9 { color: rgb(32, 224, 152) }
+.cov10 { color: rgb(20, 236, 155) }
+
+		</style>
+	</head>
+	<body>
+		<div id="topbar">
+			<div id="nav">
+				<select id="files">
+				
+				<option value="file0">github.com/kevburnsjr/skipfilter/skipfilter.go (100.0%)</option>
+				
+				</select>
+			</div>
+			<div id="legend">
+				<span>not tracked</span>
+			
+				<span class="cov0">not covered</span>
+				<span class="cov8">covered</span>
+			
+			</div>
+		</div>
+		<div id="content">
+		
+		<pre class="file" id="file0" style="display: none">package skipfilter
+
+import (
+        "fmt"
+        "runtime"
+        "sync"
+        "sync/atomic"
+
+        "github.com/MauriceGit/skiplist"
+        "github.com/RoaringBitmap/roaring/roaring64"
+        "github.com/hashicorp/golang-lru"
+)
+
+// SkipFilter combines a skip list with an lru cache of roaring bitmaps
+type SkipFilter struct {
+        i     uint64
+        idx   map[interface{}]uint64
+        list  skiplist.SkipList
+        cache *lru.Cache
+        test  func(interface{}, interface{}) bool
+        mutex sync.RWMutex
+}
+
+// New creates a new SkipFilter.
+//   test - should return true if the value passes the provided filter.
+//   size - controls the size of the LRU cache. Defaults to 100,000 if 0 or less.
+//          should be tuned to match or exceed the expected filter cardinality.
+func New(test func(value interface{}, filter interface{}) bool, size int) *SkipFilter <span class="cov8" title="1">{
+        if size &lt;= 0 </span><span class="cov8" title="1">{
+                size = 1e5
+        }</span>
+        <span class="cov8" title="1">cache, _ := lru.New(size)
+        return &amp;SkipFilter{
+                idx:   make(map[interface{}]uint64),
+                list:  skiplist.New(),
+                cache: cache,
+                test:  test,
+        }</span>
+}
+
+// Add adds a value to the set
+func (sf *SkipFilter) Add(value interface{}) <span class="cov8" title="1">{
+        sf.mutex.Lock()
+        defer sf.mutex.Unlock()
+        el := &amp;entry{sf.i, value}
+        sf.list.Insert(el)
+        sf.idx[value] = sf.i
+        sf.i++
+}</span>
+
+// Remove removes a value from the set
+func (sf *SkipFilter) Remove(value interface{}) <span class="cov8" title="1">{
+        sf.mutex.Lock()
+        defer sf.mutex.Unlock()
+        if id, ok := sf.idx[value]; ok </span><span class="cov8" title="1">{
+                sf.list.Delete(&amp;entry{id: id})
+                delete(sf.idx, value)
+        }</span>
+}
+
+// Len returns the number of values in the set
+func (sf *SkipFilter) Len() int <span class="cov8" title="1">{
+        sf.mutex.RLock()
+        defer sf.mutex.RUnlock()
+        return sf.list.GetNodeCount()
+}</span>
+
+// MatchAny returns a slice of values in the set matching any of the provided filters
+func (sf *SkipFilter) MatchAny(filterKeys ...interface{}) []interface{} <span class="cov8" title="1">{
+        sf.mutex.RLock()
+        defer sf.mutex.RUnlock()
+        var sets = make([]*roaring64.Bitmap, len(filterKeys))
+        var filters = make([]*filter, len(filterKeys))
+        for i, k := range filterKeys </span><span class="cov8" title="1">{
+                filters[i] = sf.getFilter(k)
+                sets[i] = filters[i].set
+        }</span>
+        <span class="cov8" title="1">var set = roaring64.ParOr(runtime.NumCPU(), sets...)
+        values, notfound := sf.getValues(set)
+        if len(notfound) &gt; 0 </span><span class="cov8" title="1">{
+                // Clean up references to removed values
+                for _, f := range filters </span><span class="cov8" title="1">{
+                        f.mutex.Lock()
+                        for _, id := range notfound </span><span class="cov8" title="1">{
+                                f.set.Remove(id)
+                        }</span>
+                        <span class="cov8" title="1">f.mutex.Unlock()</span>
+                }
+        }
+        <span class="cov8" title="1">return values</span>
+}
+
+// Walk executes callback for each value in the set beginning at `start` index.
+// Return true in callback to continue iterating, false to stop.
+// Returned uint64 is index of `next` element (send as `start` to continue iterating)
+func (sf *SkipFilter) Walk(start uint64, callback func(val interface{}) bool) uint64 <span class="cov8" title="1">{
+        sf.mutex.RLock()
+        defer sf.mutex.RUnlock()
+        var i uint64
+        var id = start
+        var prev uint64
+        var first = true
+        el, ok := sf.list.FindGreaterOrEqual(&amp;entry{id: start})
+        for ok &amp;&amp; el != nil </span><span class="cov8" title="1">{
+                if id = el.GetValue().(*entry).id; !first &amp;&amp; id &lt;= prev </span><span class="cov8" title="1">{
+                        // skiplist loops back to first element so we have to detect loop and break manually
+                        id = prev + 1
+                        break</span>
+                }
+                <span class="cov8" title="1">i++
+                if !callback(el.GetValue().(*entry).val) </span><span class="cov8" title="1">{
+                        id++
+                        break</span>
+                }
+                <span class="cov8" title="1">prev = id
+                el = sf.list.Next(el)
+                first = false</span>
+        }
+        <span class="cov8" title="1">return id</span>
+}
+
+func (sf *SkipFilter) getFilter(k interface{}) *filter <span class="cov8" title="1">{
+        var f *filter
+        val, ok := sf.cache.Get(k)
+        if ok </span><span class="cov8" title="1">{
+                f = val.(*filter)
+        }</span> else<span class="cov8" title="1"> {
+                f = &amp;filter{i: 0, set: roaring64.New()}
+                sf.cache.Add(k, f)
+        }</span>
+        <span class="cov8" title="1">var id uint64
+        var prev uint64
+        var first = true
+        if atomic.LoadUint64(&amp;f.i) &lt; sf.i </span><span class="cov8" title="1">{
+                f.mutex.Lock()
+                defer f.mutex.Unlock()
+                for el, ok := sf.list.FindGreaterOrEqual(&amp;entry{id: f.i}); ok &amp;&amp; el != nil; el = sf.list.Next(el) </span><span class="cov8" title="1">{
+                        if id = el.GetValue().(*entry).id; !first &amp;&amp; id &lt;= prev </span><span class="cov8" title="1">{
+                                // skiplist loops back to first element so we have to detect loop and break manually
+                                break</span>
+                        }
+                        <span class="cov8" title="1">if sf.test(el.GetValue().(*entry).val, k) </span><span class="cov8" title="1">{
+                                f.set.Add(id)
+                        }</span>
+                        <span class="cov8" title="1">prev = id
+                        first = false</span>
+                }
+                <span class="cov8" title="1">f.i = sf.i</span>
+        }
+        <span class="cov8" title="1">return f</span>
+}
+
+func (sf *SkipFilter) getValues(set *roaring64.Bitmap) ([]interface{}, []uint64) <span class="cov8" title="1">{
+        idBuf := make([]uint64, 512)
+        iter := set.ManyIterator()
+        values := []interface{}{}
+        notfound := []uint64{}
+        e := &amp;entry{}
+        for n := iter.NextMany(idBuf); n &gt; 0; n = iter.NextMany(idBuf) </span><span class="cov8" title="1">{
+                for i := 0; i &lt; n; i++ </span><span class="cov8" title="1">{
+                        e.id = idBuf[i]
+                        el, ok := sf.list.Find(e)
+                        if ok </span><span class="cov8" title="1">{
+                                values = append(values, el.GetValue().(*entry).val)
+                        }</span> else<span class="cov8" title="1"> {
+                                notfound = append(notfound, idBuf[i])
+                        }</span>
+                }
+        }
+        <span class="cov8" title="1">return values, notfound</span>
+}
+
+type entry struct {
+        id  uint64
+        val interface{}
+}
+
+func (e *entry) ExtractKey() float64 <span class="cov8" title="1">{
+        return float64(e.id)
+}</span>
+
+func (e *entry) String() string <span class="cov8" title="1">{
+        return fmt.Sprintf("%16x", e.id)
+}</span>
+
+type filter struct {
+        i     uint64
+        mutex sync.RWMutex
+        set   *roaring64.Bitmap
+}
+</pre>
+		
+		</div>
+	</body>
+	<script>
+	(function() {
+		var files = document.getElementById('files');
+		var visible;
+		files.addEventListener('change', onChange, false);
+		function select(part) {
+			if (visible)
+				visible.style.display = 'none';
+			visible = document.getElementById(part);
+			if (!visible)
+				return;
+			files.value = part;
+			visible.style.display = 'block';
+			location.hash = part;
+		}
+		function onChange() {
+			select(files.value);
+			window.scrollTo(0, 0);
+		}
+		if (location.hash != "") {
+			select(location.hash.substr(1));
+		}
+		if (!visible) {
+			select("file0");
+		}
+	})();
+	</script>
+</html>
